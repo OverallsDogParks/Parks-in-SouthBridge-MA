@@ -1,0 +1,216 @@
+
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Dog-Walking Areas: 298 Torrey Rd ±25 min (20 verified)</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
+  <style>
+    html, body, #map { height: 100%; margin: 0; }
+    .legend { background: white; padding: 8px 10px; line-height: 1.4; border-radius: 6px; box-shadow: 0 1px 4px rgba(0,0,0,.2); }
+    .legend .row { display: flex; align-items: center; gap: 6px; }
+    .swatch { width: 14px; height: 14px; border-radius: 3px; display: inline-block; border: 1px solid #0002; }
+    .loading { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); background: #fff; padding: 8px 12px; border-radius: 999px; box-shadow: 0 1px 6px rgba(0,0,0,.15); font: 14px/1.2 system-ui, -apple-system, Segoe UI, Roboto, Arial; z-index: 500; }
+    .note { position: absolute; bottom: 10px; right: 10px; background: #fff; padding: 8px 10px; border-radius: 8px; font: 12px/1.2 system-ui, -apple-system, Segoe UI, Roboto, Arial; box-shadow: 0 1px 6px rgba(0,0,0,.15); max-width: 360px; }
+    .credits { font-size: 11px; color: #555; margin-top: 6px; }
+    .btn { display:inline-block; padding:6px 10px; border-radius:6px; background:#f3f4f6; border:1px solid #e5e7eb; text-decoration:none; color:#111; }
+    .err { color:#b91c1c; }
+    .ok { color:#065f46; }
+    .list { max-height: 180px; overflow:auto; }
+  </style>
+</head>
+<body>
+<div id="map"></div>
+<div class="loading" id="loading">Building map…</div>
+<div class="note" id="statusBox">
+  <strong>Color key</strong><br>
+  🟩 ≤10m &nbsp; 🟨 11–15m &nbsp; 🟧 16–20m &nbsp; 🟥 21–25m
+  <div class="credits">Tiles © <a href="https://www.openstreetmap.org/copyright" target="_blank">OSM</a>. Geocoding: <a href="https://nominatim.org/" target="_blank">Nominatim</a>; routing: <a href="https://project-osrm.org/" target="_blank">OSRM</a>.</div>
+  <div id="resultList" class="list"></div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+<script>
+const map = L.map('map').setView([42.08, -72.03], 12);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19,
+  attribution: '&copy; OpenStreetMap contributors'
+}).addTo(map);
+
+function coloredMarker(lat, lng, color='green') {
+  const svg = encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='28' height='42' viewBox='0 0 28 42'>
+    <path d='M14 0C6.27 0 0 6.27 0 14c0 10.5 14 28 14 28s14-17.5 14-28C28 6.27 21.73 0 14 0z' fill='${color}' stroke='#333' stroke-width='1.2'/>
+    <circle cx='14' cy='14' r='5.5' fill='white' stroke='#00000055' stroke-width='1'/>
+  </svg>`);
+  const icon = L.icon({ iconUrl: `data:image/svg+xml,${svg}`, iconSize: [28, 42], iconAnchor: [14, 42], popupAnchor: [0, -36] });
+  return L.marker([lat, lng], { icon });
+}
+
+const legend = L.control({position: 'topright'});
+legend.onAdd = function () {
+  const div = L.DomUtil.create('div', 'legend');
+  div.innerHTML = `
+    <div class="row"><span class="swatch" style="background:#22c55e"></span> 🟩 ≤10 min</div>
+    <div class="row"><span class="swatch" style="background:#eab308"></span> 🟨 11–15 min</div>
+    <div class="row"><span class="swatch" style="background:#f97316"></span> 🟧 16–20 min</div>
+    <div class="row"><span class="swatch" style="background:#ef4444"></span> 🟥 21–25 min</div>
+  `;
+  return div;
+};
+legend.addTo(map);
+
+const originAddress = "298 Torrey Rd, Southbridge, MA 01550";
+function bucketColor(minutes) {
+  if (minutes <= 10) return {color:'#22c55e', label:'≤10m', emoji:'🟩'};
+  if (minutes <= 15) return {color:'#eab308', label:'11–15m', emoji:'🟨'};
+  if (minutes <= 20) return {color:'#f97316', label:'16–20m', emoji:'🟧'};
+  if (minutes <= 25) return {color:'#ef4444', label:'21–25m', emoji:'🟥'};
+  return {color:'#6b7280', label:'>25m', emoji:'⬛'};
+}
+
+// Seed as many lat/lngs as possible; missing ones will geocode with retry
+const places = [
+  { name: "Cole Forest (Town of Southbridge)", query: "168 Morris St, Southbridge, MA 01550", gmaps: "https://www.google.com/maps/search/?api=1&query=168+Morris+St%2C+Southbridge%2C+MA+01550" },
+  { name: "Heritage Trail – West Street School Trailhead", query: "156 West St, Southbridge, MA 01550", lat: 42.08045, lng: -72.05154, gmaps: "https://www.google.com/maps/search/?api=1&query=42.08045,-72.05154" },
+  { name: "West Street Nature Trail (behind West Street School)", query: "156 West St, Southbridge, MA 01550", lat: 42.08045, lng: -72.05154, gmaps: "https://www.google.com/maps/search/?api=1&query=42.08045,-72.05154" },
+  { name: "Westville Dam – Marjorie Ln gate (USACE) – dam walk & Community Trail", query: "200 Marjorie Ln, Southbridge, MA 01550", lat: 42.0817619, lng: -72.0578532, gmaps: "https://www.google.com/maps/search/?api=1&query=42.0817619,-72.0578532" },
+  { name: "Grand Trunk Trail – Southbridge segment (Marjorie Ln access)", query: "Marjorie Ln cul-de-sac, Southbridge, MA 01550", gmaps: "https://www.google.com/maps/search/?api=1&query=Marjorie+Ln%2C+Southbridge%2C+MA+01550" },
+  { name: "Quinebaug Valley Rail Trail – Southbridge trailhead (across Golden Greek)", query: "6 Sandersdale Rd, Southbridge, MA 01550", gmaps: "https://www.google.com/maps/search/?api=1&query=6+Sandersdale+Rd%2C+Southbridge%2C+MA+01550" },
+  { name: "High Street Reservoir (“The Rez”)", query: "262 High St, Southbridge, MA 01550", gmaps: "https://www.google.com/maps/search/?api=1&query=262+High+St%2C+Southbridge%2C+MA+01550" },
+  { name: "McKinstry Brook WMA – North access (Pleasant St)", query: "562 Pleasant St, Southbridge, MA 01550", gmaps: "https://www.google.com/maps/search/?api=1&query=562+Pleasant+St%2C+Southbridge%2C+MA+01550" },
+  { name: "McKinstry Brook WMA – South access (Plimpton St/Hill Ave)", query: "Plimpton St & Hill Ave, Southbridge, MA 01550", gmaps: "https://www.google.com/maps/search/?api=1&query=Plimpton+St+%26+Hill+Ave%2C+Southbridge%2C+MA+01550" },
+  { name: "Quinebaug River Valley Rail Trail – West Dudley (canoe launch lot)", query: "11 West Dudley Rd, Dudley, MA 01571", lat: 42.050087, lng: -71.982596, gmaps: "https://www.google.com/maps/search/?api=1&query=42.050087,-71.982596" },
+  { name: "Quinebaug River Valley Rail Trail – West Dudley (overflow parking)", query: "37 West Dudley Rd, Dudley, MA 01571", lat: 42.050087, lng: -71.982596, gmaps: "https://www.google.com/maps/search/?api=1&query=42.050087,-71.982596" },
+  { name: "Wieloch Woods (Dudley Conservation Land Trust)", query: "Wieloch Pond Ln & West Main St, Dudley, MA 01571", gmaps: "https://www.google.com/maps/search/?api=1&query=Wieloch+Pond+Ln+%26+West+Main+St%2C+Dudley%2C+MA+01571" },
+
+  { name: "Leadmine Mountain Conservation Area – Shattuck Rd lot", query: "10 Shattuck Rd, Sturbridge, MA 01566", lat: 42.0931393, lng: -72.091856, gmaps: "https://www.google.com/maps/search/?api=1&query=42.0931393,-72.091856" },
+  { name: "Leadmine/Heins shared lot – 197 Leadmine Rd", query: "197 Leadmine Rd, Sturbridge, MA 01566", lat: 42.09415, lng: -72.11302, gmaps: "https://www.google.com/maps/search/?api=1&query=42.09415,-72.11302" },
+  { name: "Opacum Woods (Opacum Land Trust)", query: "Old Brook Cir cul-de-sac, Sturbridge, MA 01566", lat: 42.1248088, lng: -72.0779179, gmaps: "https://www.google.com/maps/search/?api=1&query=42.1248088,-72.0779179" },
+  { name: "Wells State Park (DCR)", query: "159 Walker Pond Rd, Sturbridge, MA 01566", lat: 42.145856, lng: -72.049408, gmaps: "https://www.google.com/maps/search/?api=1&query=42.145856,-72.049408" },
+  { name: "Capen Hill Nature Sanctuary (Charlton)", query: "56 Capen Rd, Charlton, MA 01507", gmaps: "https://www.google.com/maps/search/?api=1&query=56+Capen+Rd%2C+Charlton%2C+MA+01507" },
+  { name: "East Brimfield Lake (USACE) – Holland Rd lot to dam/river walk", query: "46 Holland Rd, Sturbridge, MA 01566", gmaps: "https://www.google.com/maps/search/?api=1&query=46+Holland+Rd%2C+Sturbridge%2C+MA+01566" },
+  { name: "Lake Siog Recreation Area (East Brimfield – Holland)", query: "270 Sturbridge Rd, Holland, MA 01521", gmaps: "https://www.google.com/maps/search/?api=1&query=270+Sturbridge+Rd%2C+Holland%2C+MA+01521" },
+  { name: "Buffumville Lake (USACE) – Lakeshore Trail", query: "229 Oxford Rd, Charlton, MA 01507", lat: 42.1113495, lng: -71.911212, gmaps: "https://www.google.com/maps/search/?api=1&query=42.1113495,-71.911212" }
+];
+
+function bucket(minutes) {
+  if (minutes <= 10) return 0;
+  if (minutes <= 15) return 1;
+  if (minutes <= 20) return 2;
+  if (minutes <= 25) return 3;
+  return 4;
+}
+
+const groups = [
+  new L.MarkerClusterGroup({ disableClusteringAtZoom: 16 }),
+  new L.MarkerClusterGroup({ disableClusteringAtZoom: 16 }),
+  new L.MarkerClusterGroup({ disableClusteringAtZoom: 16 }),
+  new L.MarkerClusterGroup({ disableClusteringAtZoom: 16 }),
+  new L.MarkerClusterGroup({ disableClusteringAtZoom: 16 })
+];
+groups.forEach(g => map.addLayer(g));
+
+function sleep(ms){ return new Promise(r=>setTimeout(r, ms)); }
+
+async function geocodeWithRetry(q, attempts=3) {
+  let delay = 800;
+  for (let i=0; i<attempts; i++) {
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q)}&limit=1`;
+      const r = await fetch(url, { headers: { 'Accept-Language': 'en' } });
+      const j = await r.json();
+      if (j && j.length) return { lat: parseFloat(j[0].lat), lng: parseFloat(j[0].lon) };
+      throw new Error('empty');
+    } catch(e) {
+      if (i === attempts-1) throw e;
+      await sleep(delay);
+      delay *= 1.6;
+    }
+  }
+}
+
+(async function build() {
+  const resultEl = document.getElementById('resultList');
+  try {
+    const origin = await geocodeWithRetry(originAddress, 5);
+    L.circleMarker([origin.lat, origin.lng], { radius: 6, color: '#111', weight: 2, fillColor: '#fff', fillOpacity: 1 })
+      .addTo(map).bindPopup(`<b>Origin</b><br>${originAddress}`);
+
+    const bounds = L.latLngBounds([origin.lat, origin.lng], [origin.lat, origin.lng]);
+    let count = 0;
+    const ok = [];
+    const failed = [];
+
+    for (const p of places) {
+      let lat = p.lat, lng = p.lng, note = '';
+      if (lat == null || lng == null) {
+        try {
+          const g = await geocodeWithRetry(p.query, 5);
+          lat = g.lat; lng = g.lng;
+          note = ' (geocoded)';
+          // brief courtesy delay to avoid hitting rate limits
+          await sleep(600);
+        } catch(e) {
+          failed.push(p.name + ' — geocode failed');
+          continue;
+        }
+      }
+
+      let minutes = null, cat = null;
+      try {
+        const rurl = `https://router.project-osrm.org/route/v1/driving/${origin.lng},${origin.lat};${lng},${lat}?overview=false`;
+        const r = await fetch(rurl);
+        const j = await r.json();
+        if (j.code === 'Ok') {
+          minutes = Math.round(j.routes[0].duration/60);
+          cat = bucketColor(minutes);
+        } else {
+          throw new Error('OSRM bad');
+        }
+      } catch (e) {
+        // distance fallback
+        const R = 6371e3;
+        const φ1 = origin.lat * Math.PI/180, φ2 = lat*Math.PI/180;
+        const Δφ = (lat-origin.lat)*Math.PI/180;
+        const Δλ = (lng-origin.lng)*Math.PI/180;
+        const a = Math.sin(Δφ/2)**2 + Math.cos(φ1)*Math.cos(φ2)*Math.sin(Δλ/2)**2;
+        const d = 2*R*Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+        const miles = d/1609.34;
+        minutes = Math.round((miles / 30)*60);
+        cat = bucketColor(minutes);
+        note += ' (ETA approx)';
+      }
+
+      const marker = coloredMarker(lat, lng, cat.color);
+      const pop = `<b>${p.name}</b><br>${p.query}${note}<br>${cat.emoji} <b>~${minutes} min</b>` +
+                  `<br><a class="btn" target="_blank" href="${p.gmaps}">Open in Google Maps</a>`;
+      marker.bindPopup(pop);
+
+      const idx = bucket(minutes);
+      groups[idx].addLayer(marker);
+      bounds.extend([lat, lng]);
+      count++;
+      ok.push(p.name);
+    }
+
+    if (bounds.isValid()) map.fitBounds(bounds.pad(0.15));
+
+    const load = document.getElementById('loading');
+    load.textContent = `Loaded ${count}/20 pins`;
+    setTimeout(()=> load.style.display='none', 2000);
+
+    resultEl.innerHTML = `<div class="ok"><b>Loaded:</b><br>• ${ok.join('<br>• ')}</div>` +
+      (failed.length ? `<div class="err" style="margin-top:6px;"><b>Issues:</b><br>• ${failed.join('<br>• ')}</div>` : '');
+
+  } catch (e) {
+    document.getElementById('loading').textContent = 'Error building map. Try reloading.';
+    console.error(e);
+  }
+})();
+</script>
+</body>
+</html>
